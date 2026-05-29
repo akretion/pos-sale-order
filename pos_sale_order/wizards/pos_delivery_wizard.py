@@ -89,8 +89,55 @@ class PosDeliveryWizard(models.TransientModel):
                     )
             moves_to_validate = moves_to_validate.move_dest_ids
 
+    def _get_chain_moves(self):
+        """Moves of the delivery chain, from the first operation to the last."""
+        first_moves = self._get_first_moves()
+        chain_moves = first_moves
+        while first_moves:
+            first_moves = first_moves.move_dest_ids
+            chain_moves |= first_moves
+        return chain_moves
+
+    def _get_dropped_moves(self):
+        """Moves of the chain that the wizard drops with a qty done.
+
+        Moves already validated are left aside: their quantities cannot be
+        changed any more.
+        """
+        chain_moves = self._get_chain_moves()
+        pickings = chain_moves.picking_id
+        return (pickings.move_lines - chain_moves).filtered(
+            lambda move: move.state not in ("done", "cancel") and move.quantity_done
+        )
+
+    def _reset_dropped_moves(self, moves):
+        """Reset the qty done of the dropped moves and trace it in the chatter."""
+        for picking in moves.picking_id:
+            picking_moves = moves.filtered(lambda m: m.picking_id == picking)
+            details = "<br/>".join(
+                "- %s: %s %s"
+                % (
+                    move.product_id.display_name,
+                    move.quantity_done,
+                    move.product_uom.name,
+                )
+                for move in picking_moves
+            )
+            picking_moves.move_line_ids.write({"qty_done": 0.0})
+            picking.message_post(
+                body=_(
+                    "Quantities done have been reset to 0 on this transfer, "
+                    "these products are not part of the delivery:"
+                    "<br/>%s"
+                )
+                % details
+            )
+
     def confirm(self):
+        self._reset_dropped_moves(self._get_dropped_moves())
         for line in self.line_ids:
+            # Note: quantity_done writes on the first move_line only.
+            # Multi move_line case (lots/serial) is not handled here.
             line.move_line_id.quantity_done = line.qty
         self._validate_delivery()
         return True
