@@ -40,6 +40,20 @@ class GeneralCase(CommonCase):
         for partner, qty in expected:
             self.assertEqual(count_inv(invoices, partner), qty)
 
+    def _cancel_pos_order(self, sale, payment_method=None):
+        """Cancel the order through the cancel wizard, as the POS does.
+
+        The cancel button opens the wizard, which carries the payment method
+        of the refund and the session where it must be registered.
+        """
+        action = sale.action_cancel()
+        self.assertEqual(action["type"], "ir.actions.act_window")
+        self.assertEqual(action["res_model"], "pos.sale.order.cancel.wizard")
+        wizard = self.env[action["res_model"]].browse(action["res_id"])
+        if payment_method:
+            wizard.payment_method_id = payment_method
+        return wizard.action_cancel()
+
     def _check_closing_session(self):
         self.assertEqual(set(self.sales.mapped("invoice_status")), {"invoiced"})
 
@@ -87,10 +101,7 @@ class GeneralCase(CommonCase):
 
     def test_payment_sum_zero(self):
         for sale in self.sales[1:]:
-            sale.with_context(
-                disable_pos_cancel_warning=True,
-                pos_cancel_payment_method_id=self.cash_pm.id,
-            ).action_cancel()
+            self._cancel_pos_order(sale, self.cash_pm)
             sale.unlink()
 
         data = self._get_pos_data(
@@ -108,6 +119,16 @@ class GeneralCase(CommonCase):
         self.assertEqual(len(move), 0)
         self.assertEqual(len(sale.invoice_ids), 1)
         self.assertEqual(sale.invoice_ids.amount_total, 0)
+
+    def test_cancel_order_without_session(self):
+        """A direct cancel must provide the session of the refund, like the
+        payment method, instead of failing on a missing context key."""
+        sale = self.sales[0]
+        with self.assertRaisesRegex(UserError, "No POS session found"):
+            sale.with_context(
+                disable_pos_cancel_warning=True,
+                pos_cancel_payment_method_id=self.cash_pm.id,
+            ).action_cancel()
 
     def test_split_transaction_payment(self):
         """Ensure that payment are generated even for no cash payment"""
@@ -372,14 +393,7 @@ class GeneralCase(CommonCase):
         not_cancelled_so = self.sales - cancelled_so
 
         for so in cancelled_so:
-            rv = so.action_cancel()
-            self.assertEqual(rv["type"], "ir.actions.act_window")
-            self.assertEqual(rv["res_model"], "pos.sale.order.cancel.wizard")
-
-            rv = so.with_context(
-                disable_pos_cancel_warning=True,
-                pos_cancel_payment_method_id=self.cash_pm.id,
-            ).action_cancel()
+            rv = self._cancel_pos_order(so, self.cash_pm)
             self.assertEqual(rv, True)
 
         # Each cancelled order should have an invoice and a refund
@@ -490,14 +504,7 @@ class GeneralCase(CommonCase):
         self._create_session_sale(pos_session=self.pos_session)
 
         # Cancel the order
-        rv = partner_3_so.action_cancel()
-        self.assertEqual(rv["type"], "ir.actions.act_window")
-        self.assertEqual(rv["res_model"], "pos.sale.order.cancel.wizard")
-
-        rv = partner_3_so.with_context(
-            disable_pos_cancel_warning=True,
-            pos_cancel_payment_method_id=self.cash_pm.id,
-        ).action_cancel()
+        rv = self._cancel_pos_order(partner_3_so, self.cash_pm)
         self.assertEqual(rv, True)
 
         partner_3_so.action_cancel()
@@ -525,10 +532,7 @@ class GeneralCase(CommonCase):
     def test_close_session_with_cancelled_orders_with_different_payment_method(self):
         # We cancel an anonymous order with bank payment
         so = self.sales[0]
-        rv = so.with_context(
-            disable_pos_cancel_warning=True,
-            pos_cancel_payment_method_id=self.bank_pm.id,
-        ).action_cancel()
+        rv = self._cancel_pos_order(so, self.bank_pm)
 
         self.assertEqual(rv, True)
         self.assertEqual(len(so.invoice_ids), 2)
@@ -559,10 +563,7 @@ class GeneralCase(CommonCase):
         # We cancel an anonymous order with bank payment
 
         so = self.sales[0]
-        rv = so.with_context(
-            disable_pos_cancel_warning=True,
-            pos_cancel_payment_method_id=self.bank_pm.id,
-        ).action_cancel()
+        rv = self._cancel_pos_order(so, self.bank_pm)
 
         self.assertEqual(rv, True)
         self.assertEqual(len(so.invoice_ids), 2)
