@@ -399,6 +399,9 @@ class SaleOrder(models.Model):
 
             if not self._context.get("pos_cancel_payment_method_id"):
                 raise UserError(_("No payment method found for refunding this order."))
+
+            if not self._context.get("current_pos_session_id"):
+                raise UserError(_("No POS session found for refunding this order."))
         return super().action_cancel()
 
     def _action_cancel(self):
