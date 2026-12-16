@@ -182,6 +182,44 @@ class TestPosDeliveryWizard(CommonCase):
         for picking in sale.picking_ids:
             self.assertEqual(picking.state, "done")
 
+    def test_confirm_wizard_with_pick_ship_putaway(self):
+        """Chained moves reserved in a sub-location must not be delivered twice."""
+        data = self._get_pos_data()
+        sale = self._create_sale([data])
+        warehouse = sale.warehouse_id
+        warehouse.delivery_steps = "pick_ship"
+        output = warehouse.wh_output_stock_loc_id
+        drawer = self.env["stock.location"].create(
+            {"name": "Drawer", "location_id": output.id}
+        )
+        self.env["stock.putaway.rule"].create(
+            [
+                {
+                    "product_id": product.id,
+                    "location_in_id": output.id,
+                    "location_out_id": drawer.id,
+                }
+                for product in sale.order_line.product_id
+            ]
+        )
+        sale.action_confirm()
+        for product in sale.picking_ids.product_id:
+            self.env["stock.quant"]._update_available_quantity(
+                product, warehouse.lot_stock_id, 100
+            )
+        sale.picking_ids.action_assign()
+        delivery = sale.picking_ids.filtered(
+            lambda p: p.picking_type_code == "outgoing"
+        )
+        moves = delivery.move_lines
+        wizard = self.env["pos.delivery.wizard"].create_wizard(sale)
+        wizard.confirm()
+        self.assertEqual(delivery.state, "done")
+        for line in sale.order_line:
+            self.assertEqual(line.qty_delivered, line.product_uom_qty)
+        self.assertEqual(delivery.move_lines, moves)
+        self.assertEqual(delivery.move_line_ids.location_id, drawer)
+
     def test_open_pos_delivery_wizard(self):
         data = self._get_pos_data()
         sale = self._create_sale([data])

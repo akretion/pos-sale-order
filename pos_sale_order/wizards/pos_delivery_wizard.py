@@ -43,7 +43,15 @@ class PosDeliveryWizard(models.TransientModel):
         return first_moves
 
     def _set_moves_qty_done(self, moves):
+        qty_by_move = {line.move_line_id: line.qty for line in self.line_ids}
         for move in moves:
+            if (
+                move in qty_by_move
+                and move.state != "waiting"
+                and not move.quantity_done
+            ):
+                move._set_quantity_done(qty_by_move[move])
+                continue
             if move.move_line_ids:
                 for line in move.move_line_ids:
                     # Do not change anything if the move line has been created
@@ -91,7 +99,9 @@ class PosDeliveryWizard(models.TransientModel):
 
     def confirm(self):
         for line in self.line_ids:
-            line.move_line_id.quantity_done = line.qty
+            # Chained moves are filled once their origin moves are done
+            if line.move_line_id.state != "waiting":
+                line.move_line_id.quantity_done = line.qty
         self._validate_delivery()
         return True
 
